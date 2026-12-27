@@ -9,7 +9,8 @@ Persistent
 ; subscription); this script copies your selection, takes screenshots, and applies
 ; the result with normal keyboard and mouse input. Tasks can take several steps:
 ; after each step a new screenshot goes back to Claude, until it says it's done.
-; Esc stops a running task.
+; Esc stops a running task. When a task finishes, fails or is stopped, the chat
+; window opens so you can send another message; closing it ends the chat.
 
 DllCall("SetThreadDpiAwarenessContext", "ptr", -4, "ptr")  ; real pixel coordinates
 CoordMode "Mouse", "Screen"
@@ -28,7 +29,9 @@ global Busy := false, AskGui := 0, PreviewGui := 0, AskStart := 0
 global PromptCtl := 0, StatusCtl := 0, AskBtn := 0, ApplyBtn := 0
 global StatusGui := 0, StatusTextCtl := 0, StatusFootCtl := 0, StatusHidden := false
 global Target := {}, Pending := 0
-global Task := {step: 0, stop: false, running: false, approved: false, lastActive: 0, note: ""}
+global Task := NewTask(0)
+global Chat := NewChat()
+global ChatGui := 0, ChatPrompt := 0
 
 ; Windows where Ctrl+C would interrupt a running command instead of copying.
 global TerminalExes := Map()
@@ -126,11 +129,19 @@ WriteFileAtomic(path, text) {
     FileMove tmp, path, 1
 }
 
+; One task = what follows from one message. stop: Esc was pressed; acting: input is
+; being sent right now; last: Claude's latest words.
+NewTask(hwnd) => {step: 0, stop: false, running: false, acting: false, approved: false, lastActive: hwnd, note: "", last: ""}
+
+; One chat = messages that share one conversation. log: what the chat window shows;
+; note: what Claude is told about how the last task ended; last: window to work in.
+NewChat() => {log: "", note: "", answer: "", last: 0, openedAt: 0}
+
 ; ---------- step 1: hotkey pressed ----------
 StartAsk(*) {
-    global Busy, Target, Task
+    global Busy, Target, Task, Chat
     if Busy {
-        g := AskGui ? AskGui : PreviewGui
+        g := AskGui ? AskGui : (ChatGui ? ChatGui : PreviewGui)
         if g
             try WinActivate "ahk_id " g.Hwnd
         return
@@ -143,27 +154,33 @@ StartAsk(*) {
     if !hwnd
         return
     Busy := true
-    Task := {step: 0, stop: false, running: false, approved: false, lastActive: hwnd, note: ""}
-    Target := {hwnd: hwnd, title: "", exe: "", sel: ""}
-    try Target.title := WinGetTitle(hwnd)
-    try Target.exe := WinGetProcessName(hwnd)
+    Task := NewTask(hwnd)
+    Chat := NewChat()
+    Target := CaptureTarget(hwnd)
+    ShowAskGui()
+}
+
+; Looks at the window to work in: its name, the selected text, and a screenshot.
+CaptureTarget(hwnd) {
+    t := {hwnd: hwnd, title: "", exe: "", sel: ""}
+    try t.title := WinGetTitle(hwnd)
+    try t.exe := WinGetProcessName(hwnd)
 
     ; Copy the selected text (your clipboard is put back straight after).
-    if !TerminalExes.Has(Target.exe) {
+    if !TerminalExes.Has(t.exe) {
         saved := ClipboardAll()
         A_Clipboard := ""
         Send "^c"
         if ClipWait(0.6)
-            Target.sel := A_Clipboard
+            t.sel := A_Clipboard
         A_Clipboard := saved
         saved := ""
     }
 
-    Target.mon := MonitorOfWindow(hwnd)
-    Target.scale := TakeScreenshot(Target.mon)
-    ShowAskGui()
+    t.mon := MonitorOfWindow(hwnd)
+    t.scale := TakeScreenshot(t.mon)
+    return t
 }
-
 MonitorOfWindow(hwnd) {
     try {
         WinGetPos &x, &y, &w, &h, hwnd
@@ -241,13 +258,21 @@ ShowAskGui() {
 }
 
 SubmitAsk(*) {
-    global AskStart, Task
+
     text := Trim(PromptCtl.Value, " `t`r`n")
     if (text = "")
         return
     PromptCtl.Opt("+ReadOnly")
     AskBtn.Enabled := false
     StatusCtl.Text := "Thinking...     (Esc = cancel)"
+    SendRequest(text, "ask.req")
+    SetTimer PollAnswer, 100
+}
+
+; Hands a message to the helper: "ask.req" starts a chat, "chat.req" continues it.
+SendRequest(text, req) {
+    global AskStart, Task
+    AddLog("You", text)
     try FileDelete WorkDir "\answer.txt"
     WriteFileAtomic(WorkDir "\instruction.txt", text)
     WriteFileAtomic(WorkDir "\selection.txt", Target.sel)
@@ -255,9 +280,8 @@ SubmitAsk(*) {
     if !(BridgePid && ProcessExist(BridgePid))
         StartBridge()
     Task.step := 1
-    WriteFileAtomic(WorkDir "\ask.req", "1")
+    WriteFileAtomic(WorkDir "\" req, "1")
     AskStart := A_TickCount
-    SetTimer PollAnswer, 100
 }
 
 PollAnswer() {
@@ -273,7 +297,7 @@ PollAnswer() {
             SetTimer PollAnswer, 0
             try FileAppend "", WorkDir "\cancel.req"
             CloseAsk()
-            ShowMessage("Claude didn't answer in time. Try again, or check the log (tray icon > Open log).")
+            FinishTask("Claude didn't answer in time. Try again, or check the log (tray icon > Open log).", "You didn't answer in time.")
         }
         return
     }
@@ -289,6 +313,7 @@ CancelAsk(*) {
     SetTimer PollAnswer, 0
     CloseAsk()
     EndTask()
+    EndChat()
 }
 
 CloseAsk() {
@@ -344,23 +369,22 @@ B64Decode(s) {
 
 ; ---------- step 3: what to do with Claude's answer ----------
 HandleAnswer(ans) {
-    global Pending
+    global Pending, Task
+    if Task.stop
+        return
     if (ans.status != "ok") {
-        EndTask()
-        ShowMessage(ans.message)
+        FinishTask(ans.message, "There was a problem: " ans.message)
         return
     }
+    if (ans.message != "")
+        Task.last := ans.message
     if (ans.acts.Length = 0) {
-        if (ans.next = "continue" && !Task.stop) {
+        if (ans.next = "continue") {
             ContinueTask(ans)          ; Claude only wants to look again
             return
         }
-        if (Task.step <= 1) {
-            EndTask()
-            ShowPreview("ok", ans)     ; an answer to a question: keep it on screen
-        } else {
-            EndTask(ans.message != "" ? ans.message : "Done.")
-        }
+        msg := ans.message != "" ? ans.message : "Done."
+        FinishTask(msg, "You finished; your last reply had no actions.", Task.step > 1 ? msg : "")
         return
     }
     ; The first step that does anything always needs the user's OK.
@@ -368,66 +392,45 @@ HandleAnswer(ans) {
         Pending := ans
         if Task.running
             ShowStatus("Step " Task.step "  -  waiting for your OK...")
-        ShowPreview("ok", ans)
+        ShowPreview(ans)
         return
     }
     RunStep(ans)
 }
 
-ShowMessage(msg) {
-    global Busy := true
-    ShowPreview("error", {message: msg, acts: [], next: "done", model: "", confirm: false})
-}
-
-ShowPreview(status, ans, title := "") {
-    global PreviewGui, ApplyBtn, Pending, Busy
-    Busy := true
-    Pending := ans
-    acts := ans.acts
-    if (title = "")
-        title := status != "ok" ? "Claude - problem" : (ans.confirm && Task.step > 1 ? "Claude - please confirm" : "Claude - check before applying")
-    PreviewGui := Gui("+AlwaysOnTop -MinimizeBox -MaximizeBox", title)
+ShowPreview(ans) {
+    global PreviewGui, ApplyBtn
+    PreviewGui := Gui("+AlwaysOnTop -MinimizeBox -MaximizeBox", ans.confirm && Task.step > 1 ? "Claude - please confirm" : "Claude - check before applying")
     PreviewGui.SetFont("s10", "Segoe UI")
     PreviewGui.MarginX := 14, PreviewGui.MarginY := 12
-    message := ans.message
-    if (message = "")
-        message := acts.Length ? "Claude suggests:" : "Claude had nothing to do."
-    PreviewGui.Add("Text", "w560", message)
-    if acts.Length {
-        detail := "", hasText := false
-        for a in acts {
-            detail .= A_Index ". " a.label
-            if (a.type = "paste" || a.type = "type") {
-                hasText := true
-                detail .= ":`r`n" StrReplace(StrReplace(a.text, "`r`n", "`n"), "`n", "`r`n")
-            }
-            detail .= "`r`n`r`n"
+    PreviewGui.Add("Text", "w560", ans.message != "" ? ans.message : "Claude suggests:")
+    detail := "", hasText := false
+    for a in ans.acts {
+        detail .= A_Index ". " a.label
+        if (a.type = "paste" || a.type = "type") {
+            hasText := true
+            detail .= ":`r`n" StrReplace(StrReplace(a.text, "`r`n", "`n"), "`n", "`r`n")
         }
-        PreviewGui.Add("Edit", "w560 r12 ReadOnly", RTrim(detail, "`r`n"))
-        info := "Step " Task.step "  -  model: " ans.model
-        if (ans.next = "continue")
-            info .= "`nAfter this, AskKey keeps going on its own: it takes a new screenshot after each step and asks Claude what to do next (up to " MaxSteps " steps). Don't use the mouse or keyboard meanwhile. Press Esc any time to stop."
-        PreviewGui.SetFont("s9 cGray")
-        PreviewGui.Add("Text", "w560", info)
-        PreviewGui.SetFont("s10 cDefault")
-        ApplyBtn := PreviewGui.Add("Button", "Default w120", ans.next = "continue" ? "Start (Enter)" : "Apply (Enter)")
-        ApplyBtn.OnEvent("Click", ApplyFromPreview)
-        if hasText
-            PreviewGui.Add("Button", "x+8 w120", "Copy text").OnEvent("Click", CopyResult)
-        PreviewGui.Add("Button", "x+8 w120", Task.step > 1 ? "Stop (Esc)" : "Cancel (Esc)").OnEvent("Click", CancelPreview)
-    } else {
-        ApplyBtn := PreviewGui.Add("Button", "Default w120", "OK")
-        ApplyBtn.OnEvent("Click", CancelPreview)
-        if (status = "ok")
-            PreviewGui.Add("Button", "x+8 w120", "Copy answer").OnEvent("Click", (*) => (A_Clipboard := message, CancelPreview()))
+        detail .= "`r`n`r`n"
     }
+    PreviewGui.Add("Edit", "w560 r12 ReadOnly", RTrim(detail, "`r`n"))
+    info := "Step " Task.step "  -  model: " ans.model
+    if (ans.next = "continue")
+        info .= "`nAfter this, AskKey keeps going on its own: it takes a new screenshot after each step and asks Claude what to do next (up to " MaxSteps " steps). Don't use the mouse or keyboard meanwhile. Press Esc any time to stop."
+    PreviewGui.SetFont("s9 cGray")
+    PreviewGui.Add("Text", "w560", info)
+    PreviewGui.SetFont("s10 cDefault")
+    ApplyBtn := PreviewGui.Add("Button", "Default w120", ans.next = "continue" ? "Start (Enter)" : "Apply (Enter)")
+    ApplyBtn.OnEvent("Click", ApplyFromPreview)
+    if hasText
+        PreviewGui.Add("Button", "x+8 w120", "Copy text").OnEvent("Click", CopyResult)
+    PreviewGui.Add("Button", "x+8 w120", Task.step > 1 ? "Stop (Esc)" : "Cancel (Esc)").OnEvent("Click", CancelPreview)
     PreviewGui.OnEvent("Escape", CancelPreview)
     PreviewGui.OnEvent("Close", CancelPreview)
     ShowCentered(PreviewGui, Target.mon)
     try WinActivate "ahk_id " PreviewGui.Hwnd
     ApplyBtn.Focus()
 }
-
 ClosePreviewWindow() {
     global PreviewGui
     if PreviewGui {
@@ -442,13 +445,16 @@ CopyResult(*) {
         if (a.type = "paste" || a.type = "type")
             text .= a.text
     A_Clipboard := text
-    CancelPreview()
+    ClosePreviewWindow()
+    FinishTask("Copied to the clipboard. Nothing was changed.", "The user copied the text from your last reply instead of applying it. Your last actions were NOT carried out.")
 }
 
 CancelPreview(*) {
     ClosePreviewWindow()
-    EndTask()
+    FinishTask("You didn't apply this, so it wasn't done: " (Task.last != "" ? Task.last : "Claude's suggestion."), NotApprovedNote())
 }
+
+NotApprovedNote() => "The user did not approve the actions in your last reply, so they were NOT carried out." (Task.step > 1 ? " The steps before that were carried out." : "")
 
 ApplyFromPreview(*) {
     global Task
@@ -462,8 +468,10 @@ ApplyFromPreview(*) {
 ; ---------- running steps ----------
 RunStep(ans) {
     global Task
+    if Task.stop
+        return
     Task.running := true
-    Task.stop := false
+    Task.acting := true         ; from here on, Esc lets the current action end first
     Hotkey "Esc", "On"
     ShowStatus("Step " Task.step "  -  " (ans.message != "" ? ans.message : "working..."))
     ; Put the right window in front: the original one for the first step,
@@ -473,22 +481,26 @@ RunStep(ans) {
         try WinActivate "ahk_id " hwnd
         WinWaitActive "ahk_id " hwnd, , 2
     } else if (Task.step <= 1) {
-        EndTask()
-        ShowMessage("The window you were working in has closed, so nothing was done.")
+        Task.acting := false
+        FinishTask("The window you were working in has closed, so nothing was done.", "The window had closed, so your last actions were NOT carried out.")
         return
     }
     Sleep 120
     Task.note := ""
     DoActions(ans.acts)
-    if Task.stop
+    Task.acting := false
+    if Task.stop {
+        FinishStopped("The user stopped you at step " Task.step " while its actions were being carried out, so they may be only partly done. " Task.note)
         return
+    }
     if (ans.next = "continue") {
         ContinueTask(ans)
         return
     }
-    EndTask("Done" (Task.step > 1 ? " after " Task.step " steps" : "") (ans.message != "" ? ":  " ans.message : "."))
+    msg := ans.message != "" ? ans.message : "Done."
+    FinishTask(msg, "Your last actions were carried out and you said the task was done. " Task.note
+        , "Done" (Task.step > 1 ? " after " Task.step " steps" : "") ":  " msg)
 }
-
 DoActions(acts) {
     global Task
     for a in acts {
@@ -529,7 +541,9 @@ DoActions(acts) {
                     MouseMove a.x, a.y, 0
                     Sleep 250
                 case "wait":
-                    Sleep a.ms
+                    until_ := A_TickCount + a.ms
+                    while (A_TickCount < until_ && !Task.stop)
+                        Sleep 50
             }
         } catch as e {
             Task.note .= "Action '" a.label "' failed: " e.Message ". "
@@ -573,8 +587,7 @@ ContinueTask(ans) {
     if Task.stop
         return
     if (Task.step >= MaxSteps) {
-        EndTask()
-        ShowMessage("Stopped after " MaxSteps " steps (MaxSteps in settings.ini). Last step: " ans.message)
+        FinishTask("Stopped after " MaxSteps " steps (MaxSteps in settings.ini). Last step: " ans.message, "You were stopped by the step limit. Your last actions were carried out. " Task.note)
         return
     }
     Task.running := true
@@ -620,8 +633,7 @@ PollStep() {
         if (secs > TimeoutSec + 15) {
             SetTimer PollStep, 0
             try FileAppend "", WorkDir "\cancel.req"
-            EndTask()
-            ShowMessage("Claude didn't answer in time at step " Task.step ". Check the log (tray icon > Open log).")
+            FinishTask("Claude didn't answer in time at step " Task.step ". You can ask it to continue, or check the log (tray icon > Open log).", "You didn't answer in time at step " Task.step ".")
         }
         return
     }
@@ -631,16 +643,47 @@ PollStep() {
     HandleAnswer(ans)
 }
 
+; Esc was pressed while a task is running.
 StopTask(*) {
     global Task
+    if Task.stop
+        return
     Task.stop := true
     try FileAppend "", WorkDir "\cancel.req"
-    EndTask("Stopped at step " Task.step ".", "AskKey - stopped")
+    ; In the middle of an action (a drag, a paste): let RunStep finish that one and
+    ; open the chat, so its input can't land in the chat window.
+    if Task.acting {
+        ShowStatus("Stopping...", "AskKey")
+        return
+    }
+    if PreviewGui
+        CancelPreview()
+    else if (Task.step <= 1)
+        FinishStopped("The user stopped you before you answered. Nothing was done for that message.")
+    else
+        FinishStopped("The user stopped you while you were working out step " Task.step ". The steps before that were carried out. " Task.note)
 }
 
-; Ends the task. With a message, the status box shows it for a few seconds first.
+FinishStopped(note) {
+    text := "Stopped at step " Task.step "." (Task.last != "" ? " Last step: " Task.last : "")
+    FinishTask(text, note, "Stopped at step " Task.step ".", "AskKey - stopped")
+}
+
+; Ends the task and opens the chat window, so the user can send another message.
+; note: what Claude is told about it with that message; box: finish message for the
+; status box ("" = none).
+FinishTask(text, note, box := "", footer := "AskKey - finished") {
+    global Chat
+    EndTask(box, footer)
+    Chat.note := note
+    Chat.answer := text
+    AddLog("Claude", text)
+    OpenChat()
+}
+
+; Stops everything that belongs to the running task; the conversation is kept.
 EndTask(finish := "", footer := "AskKey - finished") {
-    global Task, Busy
+    global Task
     SetTimer SendNextStep, 0
     SetTimer PollStep, 0
     try Hotkey "Esc", "Off"
@@ -651,12 +694,108 @@ EndTask(finish := "", footer := "AskKey - finished") {
         HideStatus()
     }
     ClosePreviewWindow()
-    if (Task.step >= 1)               ; lets the helper drop this task's conversation
-        try WriteFileAtomic(WorkDir "\end.req", "1")
     Task.running := false
-    Busy := false
 }
 
+; ---------- chat window: what was said, and a box for the next message ----------
+AddLog(who, text) {
+    global Chat
+    Chat.log .= (Chat.log != "" ? "`r`n`r`n" : "") who ": " StrReplace(StrReplace(text, "`r`n", "`n"), "`n", "`r`n")
+}
+
+OpenChat() {
+    global ChatGui, ChatPrompt, Chat
+    if ChatGui
+        return
+    ; The key that ended the task mustn't also close this window or land in it.
+    KeyWait "Esc", "T3"
+    KeyWait "Enter", "T3"
+    Chat.last := Task.step <= 1 ? Target.hwnd : Task.lastActive
+    RememberWindow()
+
+    ChatGui := Gui("+AlwaysOnTop +MinimizeBox -MaximizeBox", "Claude")
+    ChatGui.SetFont("s10", "Segoe UI")
+    ChatGui.MarginX := 14, ChatGui.MarginY := 12
+    logCtl := ChatGui.Add("Edit", "w560 r12 ReadOnly", Chat.log)
+    ChatPrompt := ChatGui.Add("Edit", "w560 r3 -WantReturn")
+    ChatGui.Add("Text", "w560 cGray", "Enter = send     Ctrl+Enter = new line     Esc = end this chat")
+    ChatGui.Add("Button", "Default w120", "Send").OnEvent("Click", SendChat)
+    ChatGui.Add("Button", "x+8 w120", "Copy answer").OnEvent("Click", (*) => A_Clipboard := Chat.answer)
+    ChatGui.Add("Button", "x+8 w120", "End chat").OnEvent("Click", EndChat)
+    ChatGui.OnEvent("Escape", EscapeChat)
+    ChatGui.OnEvent("Close", EndChat)
+    ShowCentered(ChatGui, Target.mon)
+    SendMessage 0x115, 7, 0, logCtl          ; scroll to the newest message
+    try WinActivate "ahk_id " ChatGui.Hwnd
+    ChatPrompt.Focus()
+    Chat.openedAt := A_TickCount
+    SetTimer RememberWindow, 200
+}
+
+; Keeps track of the window the user was last in, apart from AskKey's own windows,
+; the taskbar and Alt+Tab. The next message works in that one.
+RememberWindow() {
+    global Chat
+    hwnd := WinExist("A")
+    if !hwnd
+        return
+    try {
+        if (WinGetPID(hwnd) = DllCall("GetCurrentProcessId"))
+            return
+        if !(WinGetClass(hwnd) ~= "^(Shell_TrayWnd|Shell_SecondaryTrayWnd|XamlExplorerHostIslandWindow|TopLevelWindowForOverflowXamlIsland|NotifyIconOverflowWindow)$")
+            Chat.last := hwnd
+    }
+}
+
+CloseChatWindow() {
+    global ChatGui
+    SetTimer RememberWindow, 0
+    if ChatGui {
+        ChatGui.Destroy()
+        ChatGui := 0
+    }
+}
+
+SendChat(*) {
+    global Task, Target
+    text := Trim(ChatPrompt.Value, " `t`r`n")
+    if (text = "")
+        return
+    CloseChatWindow()
+    ; Let go of Enter first, so Ctrl+C isn't mixed with it.
+    for k in ["Enter", "Ctrl"]
+        KeyWait k, "L T1"
+    hwnd := Chat.last
+    if !(hwnd && WinExist("ahk_id " hwnd))
+        hwnd := WinExist("A")
+    if !hwnd
+        hwnd := WinExist("ahk_class Progman")          ; nothing open: the desktop
+    try WinActivate "ahk_id " hwnd
+    WinWaitActive "ahk_id " hwnd, , 1
+    Task := NewTask(hwnd)
+    HideStatus()
+    Target := CaptureTarget(hwnd)
+    Task.running := true
+    WriteFileAtomic(WorkDir "\note.txt", Chat.note)
+    SendRequest(text, "chat.req")
+    Hotkey "Esc", "On"
+    ShowStatus("Claude is thinking...")
+    SetTimer PollStep, 100
+}
+
+; Esc straight after the window opened was meant for the task, not for the chat.
+EscapeChat(*) {
+    if (A_TickCount - Chat.openedAt > 700)
+        EndChat()
+}
+
+EndChat(*) {
+    global Busy
+    CloseChatWindow()
+    if (Chat.log != "")               ; lets the helper drop this conversation
+        try WriteFileAtomic(WorkDir "\end.req", "1")
+    Busy := false
+}
 ; ---------- status box while a task runs ----------
 ; It stays up for the whole task. It is left out of screenshots (so Claude never
 ; sees it) and clicks go straight through it.

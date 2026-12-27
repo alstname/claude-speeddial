@@ -27,6 +27,9 @@ Claude subscription rather than a separate pay-per-use API key.
 - **Use the keyboard**: shortcuts (Ctrl+S), sequences (Ctrl+C, Tab, Ctrl+V), held
   keys (Alt held while pressing Tab twice), and typing.
 - **Answer questions** about what's on your screen.
+- **Keep the conversation going**: when a task finishes, fails or is stopped, the
+  chat window opens so you can say *"continue"*, correct it or ask for the next
+  thing. Claude remembers the chat until you close that window.
 - **Pick its own model**: quick jobs run on Claude Haiku; when a step needs more
   care (finding small things on screen, multi-step work), Claude switches itself to
   Sonnet, and back again, within the same task.
@@ -66,6 +69,9 @@ You can delete the downloaded folder afterwards.
    copies the result.
 5. For multi-step tasks, keep your hands off the mouse and keyboard while it works.
    **Esc** stops it.
+6. When it finishes or stops, the chat window opens. Type another message to go on
+   in the same chat; it works in the window you used last, with whatever you have
+   selected there. **Esc** or **End chat** ends the chat.
 
 AskKey starts when you log in. The **AskKey** icon on your desktop starts it if it
 isn't running; if it is, it just tells you so.
@@ -95,7 +101,9 @@ icon > **Restart**.
 
 When you press Enter, AskKey sends your request, the text you selected and a
 screenshot of the screen you're on to Anthropic through Claude Code, under your
-account. During a multi-step task it sends a new screenshot after each step. Nothing is sent when you just press the key and cancel. Claude Code runs
+account. It does the same for every
+follow-up message, and during a multi-step task it sends a new screenshot after each
+step. Nothing is sent when you just press the key and cancel. Claude Code runs
 with all of its own tools switched off, so it can't read files or run commands. It
 can only answer, and AskKey applies the answer after you approve it.
 
@@ -107,9 +115,11 @@ Your use is subject to Anthropic's terms for your account.
   windows and applies the result with ordinary keyboard and mouse input.
 - `bridge.ps1` runs hidden in the background. It takes the screenshots and keeps one
   Claude Code process (`claude -p --input-format stream-json`) started and waiting,
-  so answers come back quickly. A multi-step task is one conversation; Claude can
-  switch the model between steps, and that conversation keeps everything so far. Each
-  new task gets a fresh process, so tasks never see each other.
+  so answers come back quickly. A chat (your request, its steps and any
+  follow-ups) is one conversation; Claude can switch the model between steps, and that
+  conversation keeps everything so far. If the process stops or the conversation gets
+  too long, a new process gets a written summary of the chat, without the old
+  screenshots. Each new chat gets a fresh process, so chats never see each other.
 - Memory use is about 250 MB while running, most of it the waiting Claude Code process.
 
 ## Troubleshooting
