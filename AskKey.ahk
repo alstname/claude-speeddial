@@ -20,7 +20,7 @@ global IniPath := AppDir "\settings.ini"
 DirCreate WorkDir
 
 global TimeoutSec := Integer(IniRead(IniPath, "AskKey", "TimeoutSeconds", "120"))
-global MaxSteps := Integer(IniRead(IniPath, "AskKey", "MaxSteps", "20"))
+global MaxSteps := Integer(IniRead(IniPath, "AskKey", "MaxSteps", "10000"))
 global StepDelay := Integer(IniRead(IniPath, "AskKey", "StepDelayMs", "700"))
 global ConfirmEach := IniRead(IniPath, "AskKey", "ConfirmEachStep", "0") = "1"
 global BridgePid := 0, BridgeRestarts := [], BridgeGaveUp := false

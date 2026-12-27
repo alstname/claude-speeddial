@@ -82,7 +82,7 @@ icon > **Restart**.
 |---|---|---|
 | `Model` | `haiku` | Model each task starts with: `haiku` is fastest; `sonnet` or `opus` are smarter but slower |
 | `MaxModel` | `sonnet` | Most capable model Claude may switch to by itself. `opus` is allowed but uses up your plan's limits much faster |
-| `MaxSteps` | `20` | Longest task, in steps |
+| `MaxSteps` | `10000` | Longest task, in steps |
 | `StepDelayMs` | `700` | Pause after each step before the next screenshot, so the screen can settle |
 | `ConfirmEachStep` | `0` | `1` = approve every step, not just the first |
 | `TimeoutSeconds` | `120` | How long to wait for an answer |
