@@ -26,6 +26,11 @@ Claude subscription rather than a separate pay-per-use API key.
   drag, scroll and hover.
 - **Use the keyboard**: shortcuts (Ctrl+S), sequences (Ctrl+C, Tab, Ctrl+V), held
   keys (Alt held while pressing Tab twice), and typing.
+- **Open things**: *"open Spotify"*, *"open my downloads folder"*, a file or a website,
+  directly, without looking for it on screen.
+- **Run small jobs in code**: find or rename files, check disk space or battery, do
+  sums and so on. Claude writes a short PowerShell script, you see it and approve it,
+  and Claude reads the output.
 - **Answer questions** about what's on your screen.
 - **Keep the conversation going**: when a task finishes, fails or is stopped, the
   chat window opens so you can say *"continue"*, correct it or ask for the next
@@ -91,6 +96,8 @@ icon > **Restart**.
 | `MaxSteps` | `10000` | Longest task, in steps |
 | `StepDelayMs` | `700` | Pause after each step before the next screenshot, so the screen can settle |
 | `ConfirmEachStep` | `0` | `1` = approve every step, not just the first |
+| `RunCode` | `ask` | `ask` = approve code every time; `auto` = treat it like any other action, so it can run without asking after the first step; `off` = never run code |
+| `CodeTimeoutSeconds` | `60` | Longest time a piece of code may run |
 | `TimeoutSeconds` | `120` | How long to wait for an answer |
 | `SecondHotkey` | `^!Space` | Extra hotkey (AutoHotkey notation), empty for none |
 | `MaxScreenshotEdge` | `1568` | Screenshot size limit in pixels |
@@ -104,8 +111,13 @@ screenshot of the screen you're on to Anthropic through Claude Code, under your
 account. It does the same for every
 follow-up message, and during a multi-step task it sends a new screenshot after each
 step. Nothing is sent when you just press the key and cancel. Claude Code runs
-with all of its own tools switched off, so it can't read files or run commands. It
-can only answer, and AskKey applies the answer after you approve it.
+with all of its own tools switched off, so it can't read files or run commands by
+itself. It can only suggest actions, and AskKey carries them out after you approve.
+
+If you approve code, it runs as you, not as administrator, and can do anything your
+Windows account can, so read it first. Its output is sent to Claude. Claude is told to
+ignore instructions that appear on screen, but that isn't a guarantee: keep
+`RunCode=ask` unless you accept that risk, or set it to `off`.
 
 Your use is subject to Anthropic's terms for your account.
 
@@ -113,6 +125,7 @@ Your use is subject to Anthropic's terms for your account.
 
 - `AskKey.ahk` (AutoHotkey v2) catches the key, copies your selection, shows the
   windows and applies the result with ordinary keyboard and mouse input.
+- `run-code.ps1` runs approved code in a separate hidden PowerShell and saves its output.
 - `bridge.ps1` runs hidden in the background. It takes the screenshots and keeps one
   Claude Code process (`claude -p --input-format stream-json`) started and waiting,
   so answers come back quickly. A chat (your request, its steps and any

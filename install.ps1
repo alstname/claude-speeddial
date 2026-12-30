@@ -29,7 +29,7 @@ if ($running.Count) { Start-Sleep -Seconds 4 }   # its helper notices and exits
 
 Write-Step 'Copying files'
 New-Item -ItemType Directory -Force $Dest | Out-Null
-foreach ($f in 'AskKey.ahk', 'Start AskKey.ahk', 'bridge.ps1', 'Sign in to Claude Code.cmd', 'Uninstall.cmd', 'uninstall.ps1', 'README.md', 'LICENSE') {
+foreach ($f in 'AskKey.ahk', 'Start AskKey.ahk', 'bridge.ps1', 'run-code.ps1', 'Sign in to Claude Code.cmd', 'Uninstall.cmd', 'uninstall.ps1', 'README.md', 'LICENSE') {
     Copy-Item (Join-Path $Src $f) $Dest -Force
 }
 $iniDest = Join-Path $Dest 'settings.ini'
